@@ -88,7 +88,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 
-public class TBridge {
+public class TBridge2 {
     private static X509Certificate2Collection _certs;
 
     public static void Start(byte[] pfxBytes) {
@@ -157,10 +157,10 @@ public class TBridge {
 }
 '@
 Set-Content -Path $csPath -Value $cs -Encoding Ascii
-if (-not ('TBridge' -as [type])) {
+if (-not ('TBridge2' -as [type])) {
   Add-Type -Path $csPath
 }
-[TBridge]::Start($pfxBytes)
+[TBridge2]::Start($pfxBytes)
 Start-Sleep -Milliseconds 500
 Write-Log "READY! SOCKS5 on 127.0.0.1:1080 | User: $env:USERNAME | Leave this window open..."
 
