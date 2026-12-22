@@ -89,10 +89,143 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Threading;
 
-public class TBridge3 {
+public class WsStream : Stream {
+    private Stream _inner;
+    private bool _mask;
+    private byte[] _buf;
+    private int _pos;
+    private Random _rng;
+
+    public WsStream(Stream inner, bool mask) {
+        _inner = inner;
+        _mask = mask;
+        _buf = new byte[0];
+        _pos = 0;
+        _rng = new Random();
+    }
+
+    public override bool CanRead { get { return true; } }
+    public override bool CanSeek { get { return false; } }
+    public override bool CanWrite { get { return true; } }
+    public override long Length { get { return 0; } }
+    public override long Position { get { return 0; } set { } }
+    public override void Flush() { _inner.Flush(); }
+    public override long Seek(long offset, SeekOrigin origin) { return 0; }
+    public override void SetLength(long value) { }
+
+    private byte[] ReadN(int n) {
+        byte[] b = new byte[n];
+        int got = 0;
+        while (got < n) {
+            int r = _inner.Read(b, got, n - got);
+            if (r <= 0) return null;
+            got += r;
+        }
+        return b;
+    }
+
+    private bool ReadFrame() {
+        while (true) {
+            int b1 = _inner.ReadByte();
+            int b2 = _inner.ReadByte();
+            if (b1 < 0 || b2 < 0) return false;
+            int opcode = b1 & 0x0f;
+            bool masked = (b2 & 0x80) != 0;
+            long len = b2 & 0x7f;
+            if (len == 126) {
+                byte[] e = ReadN(2);
+                if (e == null) return false;
+                len = ((long)e[0] << 8) | (long)e[1];
+            } else if (len == 127) {
+                byte[] e = ReadN(8);
+                if (e == null) return false;
+                len = 0;
+                for (int i = 0; i < 8; i++) len = (len << 8) | (long)e[i];
+            }
+            byte[] mask = masked ? ReadN(4) : null;
+            if (masked && mask == null) return false;
+            byte[] data = new byte[0];
+            if (len > 0) {
+                data = ReadN((int)len);
+                if (data == null) return false;
+            }
+            if (masked) {
+                for (int i = 0; i < data.Length; i++) data[i] ^= mask[i % 4];
+            }
+            if (opcode == 8) return false;
+            if (opcode == 9) { SendFrame(data, 10); continue; }
+            if (opcode == 10) continue;
+            if (data.Length == 0) continue;
+            _buf = data;
+            _pos = 0;
+            return true;
+        }
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) {
+        if (_pos >= _buf.Length) {
+            if (!ReadFrame()) return 0;
+        }
+        int n = Math.Min(count, _buf.Length - _pos);
+        Array.Copy(_buf, _pos, buffer, offset, n);
+        _pos += n;
+        return n;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count) {
+        if (count <= 0) return;
+        byte[] data = new byte[count];
+        Array.Copy(buffer, offset, data, 0, count);
+        SendFrame(data, 2);
+    }
+
+    private void SendFrame(byte[] payload, int opcode) {
+        int n = payload.Length;
+        byte[] hdr;
+        int hlen;
+        if (n < 126) {
+            hdr = new byte[2];
+            hlen = 2;
+            hdr[1] = (byte)((_mask ? 0x80 : 0) | n);
+        } else if (n <= 65535) {
+            hdr = new byte[4];
+            hlen = 4;
+            hdr[1] = (byte)((_mask ? 0x80 : 0) | 126);
+            hdr[2] = (byte)(n >> 8);
+            hdr[3] = (byte)(n & 255);
+        } else {
+            hdr = new byte[10];
+            hlen = 10;
+            hdr[1] = (byte)((_mask ? 0x80 : 0) | 127);
+            long l = n;
+            for (int i = 9; i >= 2; i--) {
+                hdr[i] = (byte)(l & 255);
+                l >>= 8;
+            }
+        }
+        hdr[0] = (byte)(0x80 | opcode);
+        if (_mask) {
+            byte[] mask = new byte[4];
+            lock (_rng) { _rng.NextBytes(mask); }
+            byte[] masked = new byte[n];
+            for (int i = 0; i < n; i++) masked[i] = (byte)(payload[i] ^ mask[i % 4]);
+            _inner.Write(hdr, 0, hlen);
+            _inner.Write(mask, 0, 4);
+            _inner.Write(masked, 0, n);
+        } else {
+            _inner.Write(hdr, 0, hlen);
+            _inner.Write(payload, 0, n);
+        }
+        _inner.Flush();
+    }
+}
+
+public class TBridge4 {
     private static X509Certificate2Collection _certs;
 
     public static void Start(byte[] pfxBytes) {
@@ -127,15 +260,47 @@ public class TBridge3 {
         }
     }
 
+    private static WsStream Upgrade(SslStream tls, string host) {
+        byte[] nonce = new byte[16];
+        using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) { rng.GetBytes(nonce); }
+        string key = Convert.ToBase64String(nonce);
+        string req = "GET /tunnel HTTP/1.1\r\nHost: " + host + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        byte[] rb = Encoding.ASCII.GetBytes(req);
+        tls.Write(rb, 0, rb.Length);
+        tls.Flush();
+        byte[] all = new byte[0];
+        byte[] one = new byte[1];
+        while (true) {
+            int r = tls.Read(one, 0, 1);
+            if (r <= 0) throw new Exception("WebSocket upgrade failed: connection closed");
+            byte[] next = new byte[all.Length + 1];
+            Array.Copy(all, next, all.Length);
+            next[all.Length] = one[0];
+            all = next;
+            int n = all.Length;
+            if (n >= 4 && all[n - 4] == 13 && all[n - 3] == 10 && all[n - 2] == 13 && all[n - 1] == 10) break;
+            if (n > 16384) throw new Exception("WebSocket upgrade response too large");
+        }
+        string resp = Encoding.ASCII.GetString(all);
+        if (!(resp.StartsWith("HTTP/1.1 101") || resp.StartsWith("HTTP/1.0 101"))) {
+            int nl = resp.IndexOf((char)10);
+            string first = nl >= 0 ? resp.Substring(0, nl) : resp;
+            throw new Exception("WebSocket upgrade failed: " + first);
+        }
+        return new WsStream(tls, true);
+    }
+
     private static void Handle(TcpClient local, bool toSsh) {
         TcpClient remote = null;
         try {
-            remote = new TcpClient("96-236-138-226.sslip.io", 443);
-            SslStream ssl = new SslStream(remote.GetStream(), false, delegate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors) {
+            string host = "96-236-138-226.sslip.io";
+            remote = new TcpClient(host, 443);
+            SslStream tls = new SslStream(remote.GetStream(), false, delegate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors) {
                 Console.WriteLine("TLS server cert: " + (certificate == null ? "null" : certificate.Subject + " | issuer=" + certificate.Issuer) + " | errors=" + sslPolicyErrors);
                 return true;
             });
-            ssl.AuthenticateAsClient("96-236-138-226.sslip.io", _certs, SslProtocols.None, false);
+            tls.AuthenticateAsClient(host, _certs, SslProtocols.None, false);
+            Stream ssl = Upgrade(tls, host);
             if (toSsh) {
                 ssl.Write(new byte[] { 5, 1, 0 }, 0, 3);
                 ssl.Flush();
@@ -161,10 +326,10 @@ public class TBridge3 {
 }
 '@
 Set-Content -Path $csPath -Value $cs -Encoding Ascii
-if (-not ('TBridge3' -as [type])) {
+if (-not ('TBridge4' -as [type])) {
   Add-Type -Path $csPath
 }
-[TBridge3]::Start($pfxBytes)
+[TBridge4]::Start($pfxBytes)
 Start-Sleep -Milliseconds 500
 Write-Log "READY! SOCKS5 on 127.0.0.1:1080 | User: $env:USERNAME | Leave this window open..."
 
