@@ -92,7 +92,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 
-public class TBridge2 {
+public class TBridge3 {
     private static X509Certificate2Collection _certs;
 
     public static void Start(byte[] pfxBytes) {
@@ -130,12 +130,12 @@ public class TBridge2 {
     private static void Handle(TcpClient local, bool toSsh) {
         TcpClient remote = null;
         try {
-            remote = new TcpClient("fundies.ddns.net", 443);
+            remote = new TcpClient("96-236-138-226.sslip.io", 443);
             SslStream ssl = new SslStream(remote.GetStream(), false, delegate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors) {
                 Console.WriteLine("TLS server cert: " + (certificate == null ? "null" : certificate.Subject + " | issuer=" + certificate.Issuer) + " | errors=" + sslPolicyErrors);
                 return true;
             });
-            ssl.AuthenticateAsClient("fundies.ddns.net", _certs, SslProtocols.None, false);
+            ssl.AuthenticateAsClient("96-236-138-226.sslip.io", _certs, SslProtocols.None, false);
             if (toSsh) {
                 ssl.Write(new byte[] { 5, 1, 0 }, 0, 3);
                 ssl.Flush();
@@ -161,10 +161,10 @@ public class TBridge2 {
 }
 '@
 Set-Content -Path $csPath -Value $cs -Encoding Ascii
-if (-not ('TBridge2' -as [type])) {
+if (-not ('TBridge3' -as [type])) {
   Add-Type -Path $csPath
 }
-[TBridge2]::Start($pfxBytes)
+[TBridge3]::Start($pfxBytes)
 Start-Sleep -Milliseconds 500
 Write-Log "READY! SOCKS5 on 127.0.0.1:1080 | User: $env:USERNAME | Leave this window open..."
 
