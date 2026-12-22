@@ -45,6 +45,9 @@ $j = $plain | ConvertFrom-Json
 
 New-Item -ItemType Directory -Force -Path 'C:\t' | Out-Null
 icacls 'C:\t' /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "$($env:USERNAME):(OI)(CI)F" | Out-Null
+if (Test-Path 'C:\t\rev.key') {
+  icacls 'C:\t\rev.key' /inheritance:r /grant:r '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' "$($env:USERNAME):(F)" | Out-Null
+}
 [IO.File]::WriteAllBytes('C:\t\rev.key', [Convert]::FromBase64String($j.rev))
 icacls 'C:\t\rev.key' /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
 $pfxBytes = [Convert]::FromBase64String($j.pfx)
